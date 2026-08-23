@@ -2,15 +2,15 @@
 Various game-specific widgets
 """
 
+from json import dumps
 from math import sqrt
 from random import choice, uniform
 
-from bear_hug.bear_utilities import shapes_equal, copy_shape, BearException, \
-    generate_box, BearLayoutException
+from bear_hug.bear_utilities import copy_shape
+from bear_hug.ecs import EntityTracker
 from bear_hug.event import BearEvent
-from bear_hug.widgets import Animation, Widget, Label, Layout,\
+from bear_hug.widgets import Animation, Widget, Label, Layout, \
     SimpleAnimationWidget
-from bear_hug.bear_hug import BearTerminal
 
 
 class HitpointBar(Layout):
@@ -20,7 +20,7 @@ class HitpointBar(Layout):
     Subscribes to brut_damage and brut_heal and tracks all events involving the
     health of a target entity
     """
-    def __init__(self, target_entity=None, max_hp=10,
+    def __init__(self, target_entity=None, max_hp=15,
                  width=43, height=3):
         chars = [['\u2591' for x in range(width)] for y in range(height)]
         colors = [['green' for x in range(width)] for y in range(height)]
@@ -37,10 +37,12 @@ class HitpointBar(Layout):
     def on_event(self, event):
         if event.event_type == 'brut_damage' and event.event_value[0] == self.target_entity:
             self.current_hp -= event.event_value[1]
+            if self.current_hp < 0:
+                self.current_hp = 0
             self.need_update = True
         elif event.event_type == 'brut_heal' and event.event_value[0] == self.target_entity:
             self.current_hp += event.event_value[1]
-            #TODO: HitpointBar should track changes in max hp
+            # TODO: HitpointBar should track changes in max hp
             # Currently it stores maximum HP independently of HealthComponent,
             # which it should not. I need to either create a hitpoint change
             # event or request current and max HP via EntityTracker during every
@@ -51,7 +53,7 @@ class HitpointBar(Layout):
         if self.need_update:
             green_x = round(len(self.colors[0]) * self.current_hp / self.max_hp)
             self.children[0].colors =\
-                [['green' for _ in range(green_x+1)] + ['red' for _ in range(green_x+1, self.width)]
+                [['green' for _ in range(green_x)] + ['red' for _ in range(green_x, self.width)]
                  for y in range(self.height)]
             self.children[1].text = f'{self.current_hp}/{self.max_hp}'
             self._rebuild_self()
@@ -69,14 +71,72 @@ class ItemWindow(Widget):
         super().__init__(chars, colors)
         self.target_entity = target_entity
         self.target_hand = target_hand
+        self.current_item = None
         self.atlas = atlas
 
     def on_event(self, event):
         if event.event_type == 'brut_pick_up':
-            if event.event_value[0] == self.target_entity and event.event_value[1] == self.target_hand:
+            if event.event_value[0] == self.target_entity and \
+                    event.event_value[1] == self.target_hand:
+                self.current_item = event.event_value[2]
                 icon_id = f"{event.event_value[2].split('_')[0]}_icon"
                 self.chars, self.colors = self.atlas.get_element(icon_id)
+                try:
+                    entity = EntityTracker().entities[event.event_value[2]]
+                    if entity.item_behaviour.max_ammo:
+                        self.draw_ammo(entity.item_behaviour.ammo)
+                except KeyError:
+                    # In case of first tick pseudoevents which use invalid item
+                    # IDs, skip ammo drawing
+                    pass
                 self.terminal.update_widget(self)
+        if event.event_type == 'brut_change_ammo' and \
+                event.event_value[0] == self.current_item:
+            self.draw_ammo(EntityTracker().entities[event.event_value[0]].item_behaviour.ammo)
+            self.terminal.update_widget(self)
+
+    def draw_ammo(self, ammo_value):
+        """
+        Draw ammo marks on right side of the widget
+        :param ammo_value:
+        :return:
+        """
+        for i in range(ammo_value):
+            self.chars[i][13] = 'O'
+            self.colors[i][13] = '#ffffff'
+        for i in range(ammo_value,
+                       9):
+            self.chars[i][13] = ' '
+
+
+class ScoreWidget(Widget):
+    """
+    A widget that shows score
+    """
+    def __init__(self, score=0):
+        self._score = 0
+        self.score = score
+        chars = [['0' for _ in range(5)]]
+        colors = copy_shape(chars, '#9E9E9E')
+        self.update_chars()
+        super().__init__(chars, colors)
+
+    @property
+    def score(self):
+        return self._score
+
+    @score.setter
+    def score(self, value):
+        if not isinstance(value, int):
+            raise TypeError(f'ScoreWidget score set to {type(value)} instead of int')
+        self._score = value
+        self.update_chars()
+
+    def update_chars(self):
+        self.chars = [[x for x in str(self.score).zfill(5)]]
+
+    def blink(self):
+        pass
 
 
 class TypingLabelWidget(Layout):
@@ -110,7 +170,11 @@ class TypingLabelWidget(Layout):
                 # permit drawing multiple characters
                 drawn = False
                 while not drawn:
-                    c = self.label.chars[self.current_draw_y][self.current_draw_x]
+                    try:
+                        c = self.label.chars[self.current_draw_y][self.current_draw_x]
+                    except IndexError:
+                        c = ' '
+                        drawn = True
                     if c and c != ' ':
                         # Draw a single char from a label, if there is one
                         self.visible_label.chars[self.current_draw_y][self.current_draw_x] = c
@@ -216,35 +280,65 @@ class LevelSwitchWidget(SimpleAnimationWidget):
     possibly fit inside. If they are equal, resulting parallelogram will have
     width of exactly 1 char.
     """
-    def __init__(self, size=(10, 5)):
-        # pregenerate chars
-        if size[1] > size[0]:
-            raise ValueError('Width of LevelSwitchWidget should be at least as high as its height.')
-        chars = []
-        offset = size[1] - 1
-        running_offset = offset
-        for _ in range(size[1]):
-            chars.append([' '] * running_offset
-                         + ['>'] * (size[0] - offset)
-                         + [' '] * (offset - running_offset))
-            running_offset -= 1
-        colors = copy_shape(chars, 'white')
-        colors2 = copy_shape(chars, '#D900D9')
-        colors3 = copy_shape(chars, '#D900D9')
-        color_list = ('#400040', '#8C008C', '#D900D9')
-        offset = 0
-        for y in range(len(colors)):
-            for x in range(len(colors[0])):
-                # print((x + offset) % 3, end=',')
-                colors[y][x] = color_list[(x + offset) % 3]
-                colors2[y][x] = color_list[(x + 1 + offset) % 3]
-                colors3[y][x] = color_list[(x + 2 + offset) % 3]
-            # print('\n')
-            offset += 1
-            if offset == 3:
-                offset = 0
-        super().__init__(Animation([(chars, colors3),
-                                    (chars, colors2),
-                                    (chars, colors)],
-                                   2))
+    def __init__(self, *args, size=(10, 5), **kwargs):
+        if 'animation' in kwargs:
+            # If loaded from json dump, animation is already pregenerated and
+            # stored during the previous run
+            super().__init__(*args, **kwargs)
+        else:
+            # pregenerate chars
+            if size[1] > size[0]:
+                raise ValueError('Width of LevelSwitchWidget should be at least as high as its height.')
+            chars = []
+            offset = size[1] - 1
+            running_offset = offset
+            for _ in range(size[1]):
+                chars.append([' '] * running_offset
+                             + ['>'] * (size[0] - offset)
+                             + [' '] * (offset - running_offset))
+                running_offset -= 1
+            colors = copy_shape(chars, 'white')
+            colors2 = copy_shape(chars, '#D900D9')
+            colors3 = copy_shape(chars, '#D900D9')
+            color_list = ('#400040', '#8C008C', '#D900D9')
+            offset = 0
+            for y in range(len(colors)):
+                for x in range(len(colors[0])):
+                    # print((x + offset) % 3, end=',')
+                    colors[y][x] = color_list[(x + offset) % 3]
+                    colors2[y][x] = color_list[(x + 1 + offset) % 3]
+                    colors3[y][x] = color_list[(x + 2 + offset) % 3]
+                # print('\n')
+                offset += 1
+                if offset == 3:
+                    offset = 0
+            super().__init__(Animation([(chars, colors3),
+                                        (chars, colors2),
+                                        (chars, colors)],
+                                       2), **kwargs)
 
+
+class SignpostWidget(Layout):
+    def __init__(self, chars, colors, *args,
+                 text='12345\n67890', text_color='#ffffff',
+                 **kwargs):
+        super().__init__(chars, colors, *args, **kwargs)
+        l = text.split('\n')
+        if len(l) > 2 or any(len(x) > 10 for x in l):
+            raise ValueError('Signpost accepts at most 2 lines 10 chars each')
+        label = Label(text=text, color=text_color, just='center', width=10)
+        self.add_child(label, (1, 1))
+        self._rebuild_self()
+
+    def __repr__(self):
+        # Since this widget doesn't do anything about it being a layout (such as
+        # changing children or whatever), it might as well save as a simple
+        # widget. This code from bear_hug.widgets.Widget is repeated here since
+        # the default layout throws exception on __repr__
+        char_strings = [self._serialize_charline(x) for x in self.chars]
+        for string in char_strings:
+            string.replace('\"', '\u0022"').replace('\\', '\u005c')
+        d = {'class': self.__class__.__name__,
+             'chars': char_strings,
+             'colors': [','.join(x) for x in self.colors]}
+        return dumps(d)

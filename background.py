@@ -2,10 +2,10 @@
 A PatternGenerator for backrounds
 """
 
-from bear_hug.bear_utilities import BearException, shapes_equal, copy_shape
-
-from math import isclose
 import random
+from math import isclose
+
+from bear_hug.bear_utilities import BearException, shapes_equal, copy_shape
 
 ################################################################################
 # Transition dicts for backgrounds
@@ -56,13 +56,23 @@ dept_transition = {'dept_wall_1': {'dept_wall_1': 0.9,
                    'dept_wall_3': {'dept_wall_1': 0.85,
                                    'dept_wall_2': 0.15}}
 
+lab_transition = {'lab_wall_2': {'lab_wall_1': 0.95,
+                                 'lab_wall_2': 0.05},
+                  'lab_wall_1': {'lab_wall_1': 0.8,
+                                 'lab_wall_2': 0.2}}
+
 
 def generate_tiled(atlas, pattern, size):
     """
     Generate a chars/colors pair, tiled with a given pattern.
     The pattern is always aligned up and left.
+
+    :param atlas: Atlas. Where assets should be taken from
+
     :param pattern: either str or a tuple. If a tuple, should be chars
     and colors; if str, should be a valid ID in self.atlas.
+
+    :param size: 2-tuple of ints. Size of the tiled widget
     :return:
     """
     if isinstance(pattern, str):
@@ -87,10 +97,7 @@ def generate_tiled(atlas, pattern, size):
 
 def tile_randomly(atlas, *patterns, size):
     """
-    Tile with patterns in random order
-    :param patterns:
-    :param size:
-    :return:
+    Tile with patterns in random order.
     """""
     tile_chars = []
     tile_colors = []
@@ -175,7 +182,7 @@ def choose_next(transitions):
     The dict should have the form of ``{element: probability}``, ie
     ``{'e1': 0.5, 'e2': 0.1, ...}``. Assumes that probabilities sum to unity.
     :param transitions: Probability dict
-    :return:
+    :return: element ID
     """
     roll = random.random()
     total = 0
@@ -229,8 +236,10 @@ def generate_bg(atlas, transition_dict, width):
             running_x += len(element[0][0])
         else:
             subwidth = width - running_x
-            ch = [[element[0][y][x] for x in range(subwidth)] for y in range(len(element[0]))]
-            col = [[element[1][y][x] for x in range(subwidth)] for y in range(len(element[1]))]
+            ch = [[element[0][y][x] for x in range(subwidth)]
+                                    for y in range(len(element[0]))]
+            col = [[element[1][y][x] for x in range(subwidth)]
+                                     for y in range(len(element[1]))]
             boxes.append((ch, col))
             running_x += subwidth
     return stack_boxes(*boxes, order='horizontal')

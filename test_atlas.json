@@ -49,6 +49,27 @@
     "ysize": 9
   },
   {
+    "name": "emitter_icon",
+    "x": 6,
+    "y": 94,
+    "xsize": 14,
+    "ysize": 9
+  },
+  {
+    "name": "spikebox_icon",
+    "x": 21,
+    "y": 94,
+    "xsize": 14,
+    "ysize": 9
+  },
+  {
+    "name": "shiv_icon",
+    "x": 36,
+    "y": 94,
+    "xsize": 14,
+    "ysize": 9
+  },
+  {
     "name": "cop_r_1",
     "x": 40,
     "y": 1,
@@ -154,6 +175,20 @@
     "ysize": 2
   },
   {
+    "name": "shiv_r",
+    "x": 5,
+    "y": 69,
+    "xsize": 3,
+    "ysize": 2
+  },
+  {
+    "name": "shiv_l",
+    "x": 9,
+    "y": 69,
+    "xsize": 3,
+    "ysize": 2
+  },
+  {
     "name": "fist_r",
     "x": 7,
     "y": 41,
@@ -166,6 +201,27 @@
     "y": 41,
     "xsize": 1,
     "ysize": 2
+  },
+  {
+    "name": "coin_1",
+    "x": 1,
+    "y": 57,
+    "xsize": 3,
+    "ysize": 3
+  },
+  {
+    "name": "coin_2",
+    "x": 1,
+    "y": 61,
+    "xsize": 3,
+    "ysize": 3
+  },
+  {
+    "name": "coin_3",
+    "x": 1,
+    "y": 65,
+    "xsize": 3,
+    "ysize": 3
   },
   {
     "name": "nunchaku_punk_l_1",
@@ -334,6 +390,13 @@
     "y": 20,
     "xsize": 6,
     "ysize": 9
+  },
+  {
+    "name": "signpost",
+    "x": 68,
+    "y": 22,
+    "xsize": 12,
+    "ysize": 8
   },
   {
     "name": "shot_r",
@@ -593,5 +656,54 @@
     "y": 117,
     "xsize": 15 ,
     "ysize": 4
+  },
+  {
+    "name": "ammo_pickup",
+    "x": 9,
+    "y": 64,
+    "xsize": 3,
+    "ysize": 4
+  },
+  {
+    "name": "wall_switch_on",
+    "x": 1,
+    "y": 125,
+    "xsize": 7,
+    "ysize": 22
+  },
+  {
+    "name": "wall_switch_off",
+    "x": 9,
+    "y": 125,
+    "xsize": 7,
+    "ysize": 22
+  },
+  {
+    "name": "speaker_1",
+    "x": 19,
+    "y": 133,
+    "xsize": 20,
+    "ysize": 14
+  },
+  {
+    "name": "speaker_2",
+    "x": 40,
+    "y": 133,
+    "xsize": 20,
+    "ysize": 14
+  },
+  {
+    "name": "terminal_switch_on",
+    "x": 61,
+    "y": 130,
+    "xsize": 9,
+    "ysize": 17
+  },
+  {
+    "name": "terminal_switch_off",
+    "x": 71,
+    "y": 130,
+    "xsize": 9,
+    "ysize": 17
   }
 ]

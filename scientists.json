@@ -210,6 +210,20 @@
     "ysize": 15
   },
   {
+    "name": "science_table_3",
+    "x": 20,
+    "y": 56,
+    "xsize": 33,
+    "ysize": 18
+  },
+  {
+    "name": "science_table_4",
+    "x": 0,
+    "y": 60,
+    "xsize": 19,
+    "ysize": 17
+  },
+  {
     "name": "science_device_1",
     "x": 58,
     "y": 29,
@@ -217,17 +231,115 @@
     "ysize": 20
   },
   {
-    "name": "science_device_2",
+    "name": "science_prop_unpowered",
     "x": 74,
     "y": 29,
     "xsize": 10,
     "ysize": 15
   },
   {
-    "name": "science_spike",
+    "name": "science_prop_powered",
+    "x": 74,
+    "y": 45,
+    "xsize": 10,
+    "ysize": 15
+  },
+  {
+    "name": "science_spike_unpowered",
     "x": 68,
     "y": 29,
     "xsize": 5,
     "ysize": 19
+  },
+  {
+    "name": "science_spike_powered",
+    "x": 68,
+    "y": 49,
+    "xsize": 5,
+    "ysize": 19
+  },
+  {
+    "name": "science_healer_unpowered",
+    "x": 60,
+    "y": 52,
+    "xsize": 5,
+    "ysize": 15
+  },
+  {
+    "name": "science_healer_powered",
+    "x": 54,
+    "y": 52,
+    "xsize": 5,
+    "ysize": 15
+  },
+  {
+    "name": "science_healing_projectile",
+    "x": 85,
+    "y": 46,
+    "xsize": 5,
+    "ysize": 13
+  },
+  {
+    "name": "emitter_l",
+    "x": 86,
+    "y": 28,
+    "xsize": 9,
+    "ysize": 5
+  },
+  {
+    "name": "emitter_r",
+    "x": 85,
+    "y": 34,
+    "xsize": 9,
+    "ysize": 5
+  },
+  {
+    "name": "spikebox_r",
+    "x": 85,
+    "y": 40,
+    "xsize": 9,
+    "ysize": 5
+  },
+  {
+    "name": "spikebox_l",
+    "x": 85,
+    "y": 40,
+    "xsize": 9,
+    "ysize": 5
+  },
+  {
+    "name": "spark_1",
+    "x": 89,
+    "y": 21,
+    "xsize": 1,
+    "ysize": 1
+  },
+  {
+    "name": "spark_2",
+    "x": 91,
+    "y": 21,
+    "xsize": 1,
+    "ysize": 1
+  },
+  {
+    "name": "lab_wall_1",
+    "x": 74,
+    "y": 61,
+    "xsize": 6,
+    "ysize": 20
+  },
+  {
+   "name": "lab_wall_2",
+    "x": 81,
+    "y": 61,
+    "xsize": 12,
+    "ysize": 20
+  },
+  {
+    "name": "lab_wall_inner",
+    "x": 54,
+    "y": 68,
+    "xsize": 15,
+    "ysize": 32
   }
 ]

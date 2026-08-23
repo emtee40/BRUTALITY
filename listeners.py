@@ -7,12 +7,12 @@ from collections import namedtuple
 from json import dump, load
 
 from bear_hug.bear_utilities import BearLayoutException, rectangles_collide, \
-    BearECSException, copy_shape
+    copy_shape
 from bear_hug.ecs import EntityTracker, Singleton
 from bear_hug.ecs_widgets import ScrollableECSLayout
 from bear_hug.event import BearEvent
 from bear_hug.sound import SoundListener
-from bear_hug.widgets import Widget, Listener, MenuWidget
+from bear_hug.widgets import Widget, Listener, MenuWidget, Label
 
 from widgets import TypingLabelWidget
 
@@ -112,7 +112,7 @@ class ScrollListener(Listener, metaclass=Singleton):
                 return BearEvent(event_type='ecs_scroll_by',
                                  event_value=(x + self.layout.entities[self.target_entity].widget.size[0] \
                                               - self.layout.view_pos[0] + self.distance \
-                                                - self.layout.view_size[0],
+                                              - self.layout.view_size[0],
                                               0))
         elif event.event_type == 'ecs_move' and event.event_value[0] == self.target_entity:
             # Routine scrolling is done here and not in tick, because otherwise
@@ -137,8 +137,6 @@ class ScrollListener(Listener, metaclass=Singleton):
                                               - self.layout.view_pos[0] + self.distance \
                                                 - self.layout.view_size[0],
                                               0))
-
-
 
 
 # This data class contains all information about what should be spawned and when
@@ -227,15 +225,20 @@ class SpawningListener(Listener, metaclass=Singleton):
             if not self.player_entity:
                 self.player_entity = EntityTracker().entities[self.player_id]
             for spawn in self.spawns:
-                if rectangles_collide(spawn.pos, spawn.size,
-                                      self.player_entity.position.pos,
-                                      self.player_entity.widget.size):
-                    self.factory.create_entity(spawn.item,
-                                               # Spawn in the middle
-                                               (int(spawn.pos[0]+spawn.size[0]/2),
-                                                int(spawn.pos[1]+spawn.size[1]/2)),
-                                               **spawn.kwargs)
-                    self.spawns.remove(spawn)
+                try:
+                    if rectangles_collide(spawn.pos, spawn.size,
+                                          self.player_entity.position.pos,
+                                          self.player_entity.widget.size):
+                        self.factory.create_entity(spawn.item,
+                                                   # Spawn in the middle
+                                                   (int(spawn.pos[0]+spawn.size[0]/2),
+                                                    int(spawn.pos[1]+spawn.size[1]/2)),
+                                                   **spawn.kwargs)
+                        self.spawns.remove(spawn)
+                except AttributeError:
+                    # Sometimes it interacts with half-destroyed entities during
+                    # level switch process. 
+                    pass
 
 
 class SavingListener(Listener):
@@ -256,7 +259,7 @@ class SavingListener(Listener):
             # Loading spawns from SpawnListener
             r['spawns'] = SpawningListener().spawns
             r['bg_sound'] = SoundListener().bg_sound
-        dump(r, open(event.event_value, mode='w'))
+        dump(r, open(event.event_value, mode='w'), indent=2)
 
 
 class LoadingListener(Listener):
@@ -315,6 +318,62 @@ class LoadingListener(Listener):
             self.loop._run_iteration(0)
 
 
+class ConfigListener(Listener, metaclass=Singleton):
+    """
+    Listens to config changes and tweaks things accordingly
+    """
+    def on_event(self, event):
+        if event.event_type == 'brut_change_config':
+            if event.event_value[0] == 'sound':
+                if event.event_value[1]:
+                    SoundListener().turn_on()
+                else:
+                    SoundListener().turn_off()
+            if event.event_value[0] == 'fullscreen':
+                self.terminal.fullscreen = event.event_value[1]
+
+
+class ConfigStorage(Listener):
+    """
+    Keeps track of config changes.
+
+    This class is responsible for storing config options in file and reading
+    them from there, not actually applying changes (which ``ConfigListener``
+    does).
+
+    On creation, instance reads all available options from the file. Writes them
+    back when the game is shutting down.
+    """
+    def __init__(self, *args, config_file='config.json', **kwargs):
+        super().__init__(*args, **kwargs)
+        self.config_file = config_file
+        try:
+            with open(config_file) as handle:
+                self.options = load(handle)
+        except FileNotFoundError:
+            # ignore nonexistent config file. This can only happen during
+            # development, a shipped release should always have config file
+            self.options = {}
+
+    def on_event(self, event):
+        if event.event_type == 'brut_change_config':
+            self.options[event.event_value[0]] = event.event_value[1]
+        elif event.event_type == 'service' and event.event_value == 'shutdown':
+            # Dump settings on shutdown
+            with open(self.config_file, mode='w') as handle:
+                dump(self.options, handle)
+
+    def events(self):
+        """
+        Return an iterator of events announcing every option.
+
+        Intended to be used during game start
+        :return:
+        """
+        for option in self.options:
+            yield BearEvent('brut_change_config', (option, self.options[option]))
+
+
 class LevelSwitchListener(Listener, metaclass=Singleton):
     """
     Changes level when player walks into a predefined area.
@@ -323,15 +382,15 @@ class LevelSwitchListener(Listener, metaclass=Singleton):
 
     Currently only able to switch them in a fixed sequence.
     """
-    def __init__(self, player_id,  current_level=None,
+    def __init__(self, player_id, factory, current_level=None,
                  level_manager=None, level_sequence={}, **kwargs):
-        # TODO: next_level dict for current levels
         # This will permit multiple exits per level
         super().__init__(**kwargs)
         self.player_id = player_id
         self.player_entity = None
         # LevelManager type not checked to avoid circular import
         self.level_manager = level_manager
+        self.factory = factory
         self.current_level = current_level
         for x in level_sequence:
             if x not in self.level_manager.methods:
@@ -339,6 +398,7 @@ class LevelSwitchListener(Listener, metaclass=Singleton):
         self.level_sequence = level_sequence
         self.enabled = True
         self.is_changing = False
+        self.next_level = None
 
     def on_event(self, event):
         if not self.enabled:
@@ -347,17 +407,23 @@ class LevelSwitchListener(Listener, metaclass=Singleton):
                 event.event_value[0] == self.player_id:
             if not self.player_entity:
                 self.player_entity = EntityTracker().entities[self.player_id]
-        # TODO: a delay between levels to let sound play out
-        # maybe show something? Like an image? Lots of work to draw, though
-        # Maybe some text re: objectives
         elif event.event_type == 'ecs_collision' and event.event_value[0] == self.player_id:
-            if 'level_switch' in event.event_value[1]:
+            if event.event_value[1] and 'level_switch' in event.event_value[1]:
                 self.is_changing = True
-                return BearEvent('play_sound', 'drive')
+                self.next_level = EntityTracker().entities[event.event_value[1]].level_switch.next_level
+
         elif event.event_type == 'tick' and self.is_changing:
             self.is_changing = False
-            next_level = self.level_sequence[self.current_level]
-            self.level_manager.set_level(next_level)
+            # next_level = self.level_sequence[self.current_level]
+            self.level_manager.set_level(self.next_level)
+            if self.next_level in self.level_manager.titles:
+                self.factory.create_entity('title', (0, 15),
+                                           image_id=self.level_manager.titles[
+                                               self.next_level],
+                                           bg_sound=self.level_manager.sounds[
+                                               self.next_level])
+            return BearEvent('play_sound', 'drive')
+            self.next_level = None
 
     def disable(self):
         """
@@ -373,8 +439,6 @@ class LevelSwitchListener(Listener, metaclass=Singleton):
 
     def get_state(self):
         return {'player_id': self.player_id,
-                'switch_pos': self.switch_pos,
-                'switch_size': self.switch_size,
                 'level_sequence': self.level_sequence,
                 'current_level': self.current_level,
                 'enabled': self.enabled}
@@ -412,7 +476,7 @@ class MenuListener(Listener):
         self.screen_widget = Widget(screen_chars, screen_colors)
         self.menu_pos = menu_pos
         self.currently_showing = False
-        self.input_delay = 0.1
+        self.input_delay = 0.3
         self.current_delay = 0
 
     def on_event(self, event):
@@ -422,7 +486,7 @@ class MenuListener(Listener):
                 and event.event_value == 'TK_ESCAPE' \
                 and self.current_delay >= self.input_delay:
             self.current_delay = 0
-            if self.currently_showing == False:
+            if not self.currently_showing:
                 self.show_menu()
             else:
                 self.hide_menu()
@@ -435,18 +499,51 @@ class MenuListener(Listener):
         self.terminal.add_widget(self.menu_widget, self.menu_pos, layer=3)
         self.terminal.add_widget(self.screen_widget, self.menu_pos, layer=2)
         self.dispatcher.register_listener(self.menu_widget,
-                                  ['tick', 'service', 'misc_input', 'key_down'])
+                                          ['tick', 'service',
+                                           'misc_input', 'key_down'])
         self.currently_showing = True
+        self.dispatcher.add_event(BearEvent('play_sound', 'item_grab'))
         # Disabling character input
-        EntityTracker().entities['cop_1'].controller.accepts_input = False
+        try:
+            EntityTracker().entities['cop_1'].controller.accepts_input = False
+        except KeyError:
+            pass
 
     def hide_menu(self):
         self.terminal.remove_widget(self.menu_widget)
         self.terminal.remove_widget(self.screen_widget)
         self.dispatcher.unregister_listener(self.menu_widget, 'all')
         self.currently_showing = False
+        self.dispatcher.add_event(BearEvent('play_sound', 'item_drop'))
         for entity in EntityTracker().filter_entities(lambda x: x.id=='cop_1'):
             entity.controller.accepts_input = True
+
+
+class SplashListener(Listener):
+    """
+    Waits for `brut_remove_splash` event and removes its two widgets.
+    """
+    def __init__(self, dispatcher, widgets, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.dispatcher = dispatcher
+        self.widgets = list(widgets)
+        self.may_remove = False
+
+    def on_event(self, event):
+        if event.event_type == 'brut_remove_splash' and not self.may_remove:
+            self.may_remove = True
+            label = Label('PRESS ANY KEY', color='gray')
+            self.terminal.add_widget(label, pos=(30, 32), layer=11,
+                                     refresh=True)
+            self.widgets.append(label)
+        elif event.event_type == 'key_down' and self.may_remove:
+            for widget in self.widgets:
+                self.dispatcher.unregister_listener(widget)
+                self.terminal.remove_widget(widget)
+            self.widgets = []
+            self.terminal.refresh()
+            # Remove self from dispatcher to avoid triggering again
+            self.dispatcher.unregister_listener(self)
 
 
 class ItemDescriptionListener(Listener):
@@ -459,7 +556,7 @@ class ItemDescriptionListener(Listener):
     :return:
     """
     def __init__(self, dispatcher, terminal,  tracked_entity='cop_1',
-                 text_pos = (25, 12), **kwargs):
+                 text_pos=(25, 12), **kwargs):
         self.register_terminal(terminal)
         self.dispatcher = dispatcher
         self.dispatcher.register_listener(self, ['brut_show_items',
@@ -474,14 +571,19 @@ class ItemDescriptionListener(Listener):
         if event.event_type == 'brut_show_items' and not self.is_showing:
             self.is_showing = True
             # Generating text
-            e = EntityTracker().entities[self.tracked_entity]
-            left = EntityTracker().entities[e.hands.left_item]
-            right = EntityTracker().entities[e.hands.right_item]
-            text = self.text_mask.format(left.item_behaviour.item_name,
-                                         left.item_behaviour.item_description,
-                                         right.item_behaviour.item_name,
-                                         right.item_behaviour.item_description)
-            chars = [[' ' for _ in range(28)] for _ in range(22)]
+            try:
+                e = EntityTracker().entities[self.tracked_entity]
+                left = EntityTracker().entities[e.hands.left_item]
+                right = EntityTracker().entities[e.hands.right_item]
+                text = self.text_mask.format(left.item_behaviour.item_name,
+                                             left.item_behaviour.item_description,
+                                             right.item_behaviour.item_name,
+                                             right.item_behaviour.item_description)
+            except KeyError:
+                # Probably tried to read the inventory from nonexistent entity
+                # Ie the cop that was killed
+                text = 'Corpses don\'t have any\nitems.'
+            chars = [[' ' for _ in range(28)] for _ in range(23)]
             colors = copy_shape(chars, '#000000')
             self.widget = TypingLabelWidget(chars, colors,
                                             chars_per_second=40,
@@ -496,3 +598,57 @@ class ItemDescriptionListener(Listener):
             self.is_showing = False
             self.terminal.remove_widget(self.widget)
             self.dispatcher.unregister_listener(self.widget, 'all')
+
+
+class ScoreListener(Listener):
+    """
+    A listener that keeps track of the score.
+
+    It orders score_widget to redraw itself as necessary and emits healing
+    events.
+    """
+    def __init__(self, *args, terminal,
+                 dispatcher,
+                 score_widget,
+                 score=0,
+                 player_entity='cop_1',
+                 heal_frequency=50,
+                 healing=1,
+                 **kwargs):
+        super().__init__()
+        self.dispatcher = dispatcher
+        self.terminal = terminal
+        self.score_widget = score_widget
+        self.player_entity = player_entity
+        self.heal_frequency = heal_frequency
+        self.healing = healing
+        self.score = score
+        self.last_heal = 0
+        self.is_highlighting = False
+        self.highlighted_for = 0
+
+    def on_event(self, event):
+        if event.event_type == 'brut_reset_score':
+            self.score = event.event_value
+            self.score_widget.score = self.score
+            self.terminal.update_widget(self.score_widget)
+            self.last_heal = 0
+        elif event.event_type == 'brut_score':
+            self.score += event.event_value
+            self.score_widget.score = self.score
+            self.terminal.update_widget(self.score_widget)
+            if self.score // self.heal_frequency > self.last_heal:
+                self.last_heal = self.score // self.heal_frequency
+                self.dispatcher.add_event(BearEvent('brut_heal',
+                                                    (self.player_entity, 1)))
+                # Blink score widget
+                self.score_widget.colors = [['green' for _ in range(5)]]
+                self.terminal.update_widget(self.score_widget)
+                self.is_highlighting = True
+                self.highlighted_for = 0
+        elif event.event_type == 'tick' and self.is_highlighting:
+            self.highlighted_for += event.event_value
+            if self.highlighted_for >= 0.5:
+                self.score_widget.colors = [['#9E9E9E' for _ in range(5)]]
+                self.terminal.update_widget(self.score_widget)
+                self.is_highlighting = False

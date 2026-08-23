@@ -3,10 +3,34 @@ from json import dumps, loads
 from math import sqrt
 from random import randint, choice
 
-from bear_hug.bear_utilities import BearECSException, rectangles_collide
+from bear_hug.bear_utilities import BearECSException, rectangles_collide, \
+    BearException
 from bear_hug.ecs import Component, PositionComponent, BearEvent, \
-    SwitchWidgetComponent, Entity, EntityTracker, CollisionComponent,\
-    DestructorComponent
+    Entity, EntityTracker, CollisionComponent, \
+    DestructorComponent, AnimationWidgetComponent
+
+
+class SpeakerWidgetComponent(AnimationWidgetComponent):
+    """
+    A specialized WidgetComponent for the boombox in settings window.
+
+    Triggers its animation upon receiving 'brut_change_config' event with
+    ('sound', False) and ('sound', True) values
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.dispatcher.register_listener(self, 'brut_change_config')
+
+    def on_event(self, event):
+        if event.event_type == 'brut_change_config' and event.event_value[0] == 'sound':
+            print(event.event_value)
+            if event.event_value[1]:
+                self.widget.start()
+            else:
+                self.widget.stop()
+        else:
+            return super().on_event(event)
 
 
 class WalkerComponent(PositionComponent):
@@ -140,7 +164,7 @@ class WalkerComponent(PositionComponent):
 
 class AttachedPositionComponent(PositionComponent):
     """
-    A PositionComponent that maintains its position relative to some other entity.
+    A PositionComponent that maintains its position relative to other entity.
 
     This component can have its own vx and vy, but it also listens to the
     other's ``ecs_move`` events and repeats them.
@@ -211,13 +235,66 @@ class ProjectileCollisionComponent(CollisionComponent):
         elif hasattr(EntityTracker().entities[entity], 'collision'):
             self.dispatcher.add_event(BearEvent('play_sound', 'punch'))
             self.dispatcher.add_event(BearEvent(event_type='brut_damage',
-                                                event_value=(entity, self.damage)))
+                                                event_value=(entity,
+                                                             self.damage)))
             self.owner.destructor.destroy()
         
     def __repr__(self):
         d = loads(super().__repr__())
         d['damage'] = self.damage
         return dumps(d)
+
+
+class PowerProjectileCollisionComponent(ProjectileCollisionComponent):
+    """
+    A collision projectile for a power spark.
+
+    Acts like a regular ProjectileCollisionComponent unless its target has
+    PowerInteractionComponent, in which case it is powered
+    """
+    def collided_into(self, other):
+        if not other:
+            self.owner.destructor.destroy()
+        else:
+            try:
+                entity = EntityTracker().entities[other]
+            except KeyError:
+                # Another case of collision into nonexistent item
+                return
+            if hasattr(entity, 'collision') and not entity.collision.passable:
+                if hasattr(entity, 'powered'):
+                    entity.powered.get_power()
+                else:
+                    self.dispatcher.add_event(BearEvent('brut_damage',
+                                                        (other, self.damage)))
+                self.owner.destructor.destroy()
+
+
+class HealingProjectileCollisionComponent(CollisionComponent):
+    """
+    Like a bullet, except that it heals whoever it hits instead of damaging them
+    """
+    def __init__(self, *args, healing=2, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.healing=healing
+
+    def collided_into(self, other):
+        if not other:
+            self.owner.destructor.destroy()
+        else:
+            entity = EntityTracker().entities[other]
+            if not entity.collision.passable:
+                if hasattr(entity, 'health'):
+                    self.dispatcher.add_event(BearEvent('brut_heal',
+                                                        (other, self.healing)))
+                self.owner.destructor.destroy()
+
+    def collided_by(self, other):
+        # Unlike most other projectiles, can also be collided into.
+        # This is guaranteed to destroy the bubble
+        self.dispatcher.add_event(BearEvent('brut_heal',
+                                            (other, self.healing)))
+        self.owner.destructor.destroy()
 
 
 class HazardCollisionComponent(CollisionComponent):
@@ -245,7 +322,8 @@ class HazardCollisionComponent(CollisionComponent):
                 return
             if hasattr(other, 'health'):
                 self.dispatcher.add_event(BearEvent(event_type='brut_damage',
-                                                    event_value=(entity, self.damage)))
+                                                    event_value=(entity,
+                                                                 self.damage)))
             self.on_cooldown = True
 
     def on_event(self, event):
@@ -286,6 +364,52 @@ class GrenadeCollisionComponent(CollisionComponent):
                 self.owner.destructor.destroy()
 
 
+class AmmoPickupCollisionComponent(CollisionComponent):
+    """
+    A collision component for ammo pickup.
+
+    If collided into by an entity with hands, check whether this entity holds
+    an item that requires ammo. If it does, and if that item is not on full
+    ammo, recharges the item, emits the appropriate event and self-destructs.
+    """
+    def collided_by(self, other):
+        # No sense instantiating entity tracker three times for as many entities
+        tracker = EntityTracker()
+        entity = tracker.entities[other]
+        if hasattr(entity, 'hands'):
+            left_item = tracker.entities[entity.hands.left_item]
+            right_item = tracker.entities[entity.hands.right_item]
+            used = False
+            if left_item.item_behaviour.max_ammo and left_item.item_behaviour.ammo < left_item.item_behaviour.max_ammo:
+                left_item.item_behaviour.ammo = left_item.item_behaviour.max_ammo
+                used = True
+            if right_item.item_behaviour.max_ammo and right_item.item_behaviour.ammo < right_item.item_behaviour.max_ammo:
+                right_item.item_behaviour.ammo = right_item.item_behaviour.max_ammo
+                used = True
+            if used:
+                self.dispatcher.add_event(BearEvent('play_sound', 'reload'))
+                self.owner.destructor.destroy()
+
+
+class ScorePickupCollisionComponent(CollisionComponent):
+    """
+    A collision component for score pickup
+    """
+    def __init__(self, *args, score=10, player_entity='cop_1', **kwargs):
+        super().__init__(*args, **kwargs)
+        if not isinstance(score, int):
+            raise TypeError(f'Score kwarg for ScorePickupCollisionComponent is {type(score)} instead of int')
+        self.score = score
+        self.player_entity = player_entity
+
+    def collided_by(self, other):
+        # Only work when collided into by the cop
+        if other == self.player_entity:
+            self.dispatcher.add_event(BearEvent('brut_score', self.score))
+            self.dispatcher.add_event(BearEvent('play_sound', 'coin'))
+            self.owner.destructor.destroy()
+
+
 class GrenadeComponent(Component):
     """
     The grenade behaviour.
@@ -296,10 +420,12 @@ class GrenadeComponent(Component):
     explode upon hitting the ground.
     """
 
-    def __init__(self, *args, spawned_item='flame', target_y=None, **kwargs):
+    def __init__(self, *args, spawned_item='flame', target_y=None,
+                 explosion_sound=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.spawned_item = spawned_item
         self.target_y = target_y
+        self.explosion_sound = explosion_sound
         self.dispatcher.register_listener(self, 'ecs_move')
 
     def on_event(self, event):
@@ -307,6 +433,12 @@ class GrenadeComponent(Component):
             if not self.target_y:
                 self.target_y = self.owner.position.y + randint(2, 12)
             if self.owner.position.y >= self.target_y:
+                if self.explosion_sound:
+                    self.dispatcher.add_event(BearEvent('play_sound',
+                                                        self.explosion_sound))
+                    # TODO: remove flame sound if I add other grenades
+                    self.dispatcher.add_event(BearEvent('play_sound',
+                                                        'molotov_fire'))
                 self.owner.spawner.spawn(self.spawned_item,
                                          (round(self.owner.widget.width/2),
                                           round(self.owner.widget.height/2)))
@@ -315,13 +447,22 @@ class GrenadeComponent(Component):
     def __repr__(self):
         d = loads(super().__repr__())
         d.update({'spawned_item': self.spawned_item,
-                   'target_y': self.target_y})
+                  'target_y': self.target_y})
         return dumps(d)
 
-    
+
+class SoundDestructorComponent(DestructorComponent):
+    def __init__(self, *args, bg_sound='supercop_bg', **kwargs):
+        super().__init__(*args, **kwargs)
+        self.bg_sound = bg_sound
+
+    def destroy(self):
+        self.dispatcher.add_event(BearEvent('set_bg_sound', self.bg_sound))
+        super().destroy()
+
 class HealthComponent(Component):
     """
-    A component that monitors owner's health and updates whatever needs updating
+    A component that monitors owner's health and processes its changes.
     """
     def __init__(self, *args, hitpoints=3, **kwargs):
         super().__init__(*args, name='health', **kwargs)
@@ -330,9 +471,11 @@ class HealthComponent(Component):
         self._hitpoints = hitpoints
 
     def on_event(self, event):
-        if event.event_type == 'brut_damage' and event.event_value[0] == self.owner.id:
+        if event.event_type == 'brut_damage' and \
+                event.event_value[0] == self.owner.id:
             self.hitpoints -= event.event_value[1]
-        elif event.event_type == 'brut_heal' and event.event_value[0] == self.owner.id:
+        elif event.event_type == 'brut_heal' and \
+                event.event_value[0] == self.owner.id:
             self.hitpoints += event.event_value[1]
 
     @property
@@ -361,12 +504,113 @@ class HealthComponent(Component):
                       'hitpoints': self.hitpoints})
 
 
+class SwitchHealthComponent(HealthComponent):
+    """
+    A health component for various switches, triggers and so on.
+
+    When damaged (ie collided into by a combat projectile), switches its state
+    and orders the widget to change. Does not work as an actual damageable
+    item.
+
+    This logic is not implemented in CollisionComponent because the item needs
+    that one for correct interaction with walkers and such. OTOH, I don't see
+    any need for destructible switches, so they aren't likely to need a
+    regular HealthComponent.
+
+    Expects owner's widget component to be SwitchWidgetComponent
+    """
+    def __init__(self, *args,
+                 initial_state=False,
+                 on_event_type='brut_change_config',
+                 on_event_value=(None, None),
+                 on_sound='switch_on',
+                 on_widget='wall_switch_on',
+                 off_event_type='brut_change_config',
+                 off_event_value=(None, None),
+                 off_sound='switch_off',
+                 off_widget='wall_switch_off',
+                 **kwargs):
+        super().__init__(*args, **kwargs)
+        if not isinstance(initial_state, bool):
+            raise BearException(f'{type(initial_state)} used as initial_state for SwitchHealthComponent instead of bool')
+        self.current_state = initial_state
+        self.on_event_type = on_event_type
+        self.on_event_value = on_event_value
+        self.on_sound = on_sound
+        self.on_widget = on_widget
+        self.off_event_type = off_event_type
+        self.off_event_value = off_event_value
+        self.off_sound = off_sound
+        self.off_widget = off_widget
+        self.dispatcher.register_listener(self, 'brut_change_config')
+
+    def on_event(self, event):
+        if event.event_type == 'brut_damage' and \
+                event.event_value[0] == self.owner.id:
+            return self.trigger()
+        elif event.event_type == 'brut_change_config' and \
+                event.event_value[0] == self.on_event_value[0]:
+            # Assumes the event_value is always (str, bool). It not necessarily
+            # is, but that's the kind of option switches are for.
+            if event.event_value[1]:
+                self.switch_on()
+            else:
+                self.switch_off()
+
+    def trigger(self):
+        if self.current_state:
+            return self.switch_off()
+        else:
+            return self.switch_on()
+
+    def switch_on(self):
+        self.current_state = True
+        self.owner.widget.switch_to_image(self.on_widget)
+        return [BearEvent(self.on_event_type, self.on_event_value),
+                BearEvent('play_sound', self.on_sound)]
+
+    def switch_off(self):
+        self.current_state = False
+        self.owner.widget.switch_to_image(self.off_widget)
+        return [BearEvent(self.off_event_type, self.off_event_value),
+                BearEvent('play_sound', self.off_sound)]
+
+    def __repr__(self):
+        d = loads(super().__repr__())
+        d['initial_state'] = self.current_state
+        d['on_event_type'] = self.on_event_type
+        d['on_event_value'] = self.on_event_value
+        d['on_sound'] = self.on_sound
+        d['on_widget'] = self.on_widget
+        d['off_event_type'] = self.off_event_type
+        d['off_event_value'] = self.off_event_value
+        d['off_sound'] = self.off_sound
+        d['off_widget'] = self.off_widget
+        return dumps(d)
+
+
 class DestructorHealthComponent(HealthComponent):
     """
     Destroys entity upon reaching zero HP
     """
-    def process_hitpoint_update(self, value):
+    def process_hitpoint_update(self):
         if self.hitpoints == 0 and hasattr(self.owner, 'destructor'):
+            self.owner.destructor.destroy()
+
+
+class SpawnerDestructorHealthComponent(HealthComponent):
+    """
+    Destroys entity upon reaching zero HP and spawns an item
+    """
+    def __init__(self, *args, spawned_item='pistol', relative_pos=(0, 0),
+                 **kwargs):
+        super().__init__(*args, **kwargs)
+        self.spawned_item = spawned_item
+        self.relative_pos = relative_pos
+
+    def process_hitpoint_update(self):
+        if self.hitpoints == 0:
+            self.owner.spawner.spawn(self.spawned_item, self.relative_pos)
             self.owner.destructor.destroy()
 
 
@@ -378,25 +622,43 @@ class CharacterHealthComponent(HealthComponent):
     Expects owner to have SpawnerComponent, HandInterfaceComponent and
     DestructorComponent
     """
-    def __init__(self, *args, corpse=None,
-                 hit_sounds=None, death_sounds=None, **kwargs):
+    def __init__(self, *args, corpse=None, heal_sounds=('bandage', ),
+                 hit_sounds=None, death_sounds=None,
+                 score=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.corpse_type = corpse
         self.hit_sounds = hit_sounds
+        self.heal_sounds = heal_sounds
         self.death_sounds = death_sounds
         self.last_hp = self.hitpoints
+        self.score = score
 
     def process_hitpoint_update(self):
         if 0 < self.hitpoints < self.last_hp and self.hit_sounds:
             self.last_hp = self.hitpoints
             self.dispatcher.add_event(BearEvent('play_sound',
                                                 choice(self.hit_sounds)))
+        elif 0 < self.last_hp < self.hitpoints and self.heal_sounds:
+            self.last_hp = self.hitpoints
+            self.dispatcher.add_event(BearEvent('play_sound',
+                                                choice(self.heal_sounds)))
         if self.hitpoints == 0:
             self.owner.spawner.spawn(self.corpse_type,
                                      relative_pos=(0, self.owner.widget.height - 9))
-            self.owner.hands.drop('right')
-            self.owner.hands.drop('left')
+            # Drop non-fist items, if any
+            self.owner.hands.drop('right', restore_fist=True)
+            self.owner.hands.drop('left', restore_fist=True)
+            EntityTracker().entities[self.owner.hands.left_item].destructor.destroy()
+            EntityTracker().entities[self.owner.hands.right_item].destructor.destroy()
+            # Dump score ball, if any
+            if self.score:
+                self.dispatcher.add_event(BearEvent('play_sound', 'coin_drop'))
+                self.owner.spawner.spawn('score_pickup', (randint(-3, 6),
+                                                          self.owner.widget.height-2),
+                                         score=self.score)
             if self.death_sounds:
+                if self.owner.id == 'cop_1':
+                    self.dispatcher.add_event(BearEvent('set_bg_sound', None))
                 self.dispatcher.add_event(BearEvent('play_sound',
                                                     choice(self.death_sounds)))
             self.owner.destructor.destroy()
@@ -416,9 +678,10 @@ class VisualDamageHealthComponent(HealthComponent):
     a dict key, but less than the next one (in increasing order).
     If HP reaches zero and object has a Destructor component, it is destroyed
     """
-    def __init__(self, *args, widgets_dict={}, **kwargs):
+    def __init__(self, *args, widgets_dict={}, hit_sounds=(), **kwargs):
         super().__init__(*args, **kwargs)
         self.widgets_dict = OrderedDict()
+        self.hit_sounds = hit_sounds
         for x in sorted(widgets_dict.keys()):
             # Int conversion useful when loading from JSON, where dict keys get
             # converted to str due to some weird bug. Does nothing during
@@ -426,6 +689,9 @@ class VisualDamageHealthComponent(HealthComponent):
             self.widgets_dict[int(x)] = widgets_dict[x]
         
     def process_hitpoint_update(self):
+        if self.hit_sounds:
+            self.dispatcher.add_event(BearEvent('play_sound',
+                                                choice(self.hit_sounds)))
         if self.hitpoints == 0 and hasattr(self.owner, 'destructor'):
             self.owner.destructor.destroy()
         for x in self.widgets_dict:
@@ -436,6 +702,162 @@ class VisualDamageHealthComponent(HealthComponent):
         d = loads(super().__repr__())
         d['widgets_dict'] = self.widgets_dict
         return dumps(d)
+
+
+class PowerInteractionComponent(Component):
+    """
+    Responsible for the interaction with energy projectiles.
+
+    The idea is that while these projectiles are harmful for the characters
+    (which turns eg pairs of spikes into reliable defensive tools), other
+    objects can react to them differently: spikes are ignoring them, healing
+    ray emitters are powered by them, etc. This is the component responsible
+    for those behaviours
+    """
+    def __init__(self, *args, powered=False, action_cooldown=0.1, **kwargs):
+        super().__init__(*args, name='powered', **kwargs)
+        self.powered = powered
+        self.action_cooldown = action_cooldown
+        self.have_waited = 0
+        self.dispatcher.register_listener(self, 'tick')
+
+    def get_power(self):
+        if not self.powered:
+            # Should charge after being powered even if it had collected some
+            # charge before
+            self.have_waited = 0
+            self.powered = True
+
+    def take_action(self, *args, **kwargs):
+        raise NotImplementedError('Power interaction behaviours should be overridden')
+
+    def on_event(self, event):
+        if self.powered and event.event_type == 'tick':
+            self.have_waited += event.event_value
+            while self.have_waited >= self.action_cooldown:
+                self.take_action()
+                self.have_waited -= self.action_cooldown
+
+    def __repr__(self):
+        d = loads(super().__repr__())
+        d.update({'powered': self.powered,
+                  'action_cooldown': self.action_cooldown})
+        return dumps(d)
+
+
+class SciencePropPowerInteractionComponent(PowerInteractionComponent):
+    """
+    A prop that does nothing useful. It just switches its widget between powered
+    and unpowered state.
+
+    Expects the owner's WidgetComponent to be a SwitchWidgetComponent
+    """
+    def get_power(self):
+        super().get_power()
+        self.owner.widget.switch_to_image('powered')
+
+    def take_action(self):
+        self.powered = False
+        self.owner.widget.switch_to_image('unpowered')
+        self.dispatcher.add_event(BearEvent('play_sound', 'blue_machine'))
+
+
+class SpikePowerInteractionComponent(PowerInteractionComponent):
+    """
+    Power interaction component for spikes.
+
+    They spam sparks towards any entities with PowerInteractionComponent
+    within range
+    """
+    def __init__(self, *args, range=40, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.range = range
+        self.targets = {}
+        self.target_names = []
+        self.dispatcher.register_listener(self, ('ecs_add', 'ecs_destroy'))
+
+    def get_power(self):
+        super().get_power()
+        self.owner.widget.switch_to_image('powered')
+
+    def on_event(self, event):
+        r = super().on_event(event)
+        if event.event_type == 'ecs_add':
+            entity = EntityTracker().entities[event.event_value[0]]
+            if not hasattr(entity, 'powered') or entity.id in self.target_names:
+                return
+            if event.event_value[0] == self.owner.id:
+                # On deployment, look for nearby machines
+                powered = EntityTracker().filter_entities(lambda x: hasattr(x, 'powered'))
+                for machine in powered:
+                    dx = self.owner.position.x - machine.position.x
+                    dy = self.owner.position.y - machine.position.y
+                    dist = sqrt(dx ** 2 + dy ** 2)
+                    if dist <= self.range and machine.id != self.owner.id and \
+                            machine.id not in self.target_names:
+                        self.targets[machine.id] = (machine.position.pos[0],
+                                                    machine.position.pos[1])
+                        self.target_names.append(machine.id)
+            else:
+                dx = self.owner.position.x - entity.position.x
+                dy = self.owner.position.y - entity.position.y
+                dist = sqrt(dx ** 2 + dy ** 2)
+                if dist <= self.range and entity.id not in self.target_names:
+                    self.targets[entity.id] = (entity.position.pos[0] + entity.widget.width // 2,
+                                               entity.position.pos[1] + entity.widget.height - 12)
+                    self.target_names.append(entity.id)
+        elif event.event_type == 'ecs_destroy':
+            if event.event_value in self.targets:
+                self.target_names.remove(event.event_value)
+                del self.targets[event.event_value]
+
+    def take_action(self, *args, **kwargs):
+        if self.targets:
+            target = self.targets[choice(self.target_names)]
+            dx = target[0] - self.owner.position.x - 2
+            dy = target[1] - self.owner.position.y - 7
+            dx_sign = abs(dx) // dx if dx != 0 else 0
+            dy_sign = abs(dy) // dy if dy != 0 else 0
+            # Trivially proven from:
+            # 1) V**2 = vx**2 + vy ** 2
+            # 2) vx/vy = dx/dy
+            vy = sqrt(1600 / (1 + dx**2/dy**2)) if dy != 0 else 0
+            vx = sqrt(1600 / (1 + dy**2/dx**2)) if dx != 0 else 0
+            self.owner.spawner.spawn('tall_spark', (2 + 2*dx_sign,
+                                                    7 + 2*dy_sign),
+                                     vx=vx * dx_sign,
+                                     vy=vy * dy_sign,
+                                     **kwargs)
+            self.dispatcher.add_event(BearEvent('play_sound',
+                                                'spark'))
+
+    def __repr__(self):
+        d = loads(super().__repr__())
+        d['range'] = self.range
+        return dumps(d)
+
+
+class HealerPowerInteractionComponent(PowerInteractionComponent):
+    """
+    Shoots healing projectiles in random directions.
+
+    Expects owner to have a SpawnerComponent.
+    Expects its widget to be a SwitchWidget with 'powered' and 'unpowered'
+    states.
+    """
+    def get_power(self):
+        super().get_power()
+        self.owner.widget.switch_to_image('powered')
+
+    def take_action(self, *args, **kwargs):
+        vx = randint(-10, 10)
+        vy = randint(-10, 10)
+        self.dispatcher.add_event(BearEvent('play_sound', 'balloon'))
+        self.owner.spawner.spawn('healing_projectile', (5 * vx // abs(vx) if vx != 0 else choice((5, -5)),
+                                                        5 * vy // abs(vy) if vy != 0 else choice((5, -5))),
+                                 vx=vx, vy=vy)
+        self.owner.widget.switch_to_image('unpowered')
+        self.powered = False
 
 
 class SpawnerComponent(Component):
@@ -466,19 +888,41 @@ class FactionComponent(Component):
     """
     Stores the faction data to see who should attack whom.
 
-    Currently just contains a single string, but later will probably be extended
-    to allow for things such as alliances, varying levels of agression, etc.
+    :param faction: str. The faction name. Defaults to 'placeholder'
+
+    :param phrase_color: str. The color that should be used in speech
     """
-    
-    def __init__(self, *args, faction='items', **kwargs):
+    colors = {'police': '#aaaaaa',
+              'scientists': '#aaaaaa',
+              'punks': '#ffffff',
+              'placeholder': '#ffffff'}
+
+    def __init__(self, *args, faction='placeholder',
+                 phrase_color='white',
+                 **kwargs):
         super().__init__(*args, name='faction', **kwargs)
         self.faction = faction
+        self.phrase_color = self.colors[faction]
         
     def __repr__(self):
         return dumps({'class': self.__class__.__name__,
                       'faction': self.faction})
-        
-        
+
+
+class LevelSwitchComponent(Component):
+    """
+    Stores the level ID for the level switch widgets
+    """
+    # TODO: let LevelSwitchComponent track whether the level was won or lost
+    def __init__(self, *args, next_level='ghetto_test', **kwargs):
+        super().__init__(*args, name='level_switch', **kwargs)
+        self.next_level = next_level
+
+    def __repr__(self):
+        return dumps({'class': self.__class__.__name__,
+                      'next_level': self.next_level})
+
+
 class InputComponent(Component):
     """
     A component that handles input.
@@ -516,23 +960,24 @@ class InputComponent(Component):
             if self.current_action_delay > 0:
                 self.current_action_delay -= event.event_value
         if event.event_type == 'key_down' and self.accepts_input:
-            if self.owner.health.hitpoints > 0:
+            if self.owner.health.hitpoints > 0 and \
+                        self.current_action_delay <= 0:
                 # These actions are only available to a non-dead player char
-                if event.event_value == 'TK_Q' and self.current_action_delay <= 0:
+                if event.event_value == 'TK_Q':
                     # left-handed attack
                     self.current_action_delay = self.owner.hands.use_hand('left')
-                elif event.event_value == 'TK_E' and self.current_action_delay <= 0:
+                elif event.event_value == 'TK_E':
                     # Right-handed attack
                     self.current_action_delay = self.owner.hands.use_hand('right')
-                elif event.event_value == 'TK_Z' and self.current_action_delay <= 0:
+                elif event.event_value == 'TK_Z':
                     # Left-handed pickup
                     self.owner.hands.pick_up(hand='left')
                     self.current_action_delay = self.action_delay
-                elif event.event_value == 'TK_C' and self.current_action_delay <= 0:
+                elif event.event_value == 'TK_C':
                     # Right-handed pickup
                     self.owner.hands.pick_up(hand='right')
                     self.current_action_delay = self.action_delay
-                elif event.event_value == 'TK_SPACE' and self.current_action_delay <= 0:
+                elif event.event_value == 'TK_SPACE':
                     self.owner.position.jump()
                     self.current_action_delay = self.action_delay
             # These actions are available whether or not the player is dead
@@ -644,6 +1089,9 @@ class ParticleDestructorComponent(DestructorComponent):
 
     Intended for use with single-use items (eg bandages) which need some sort of
     a visual confirmation that it did indeed work.
+
+    Unlike SpawnerDestructorComponent, contains a pile of data related to the
+    particle effects
     """
     def __init__(self, *args, spawned_item, relative_pos = (0, 0),
                  size=(10, 10),
@@ -749,9 +1197,9 @@ class HandInterfaceComponent(Component):
         item.widget.z_level = self.owner.widget.z_level + 1
         item.hiding.show()
         item_x = hand_x + self.item_offsets[hand_label][0] \
-                        + item.item_behaviour.grab_offset[0]
+                        + item.item_behaviour.grab_offset[self.owner.position.direction][0]
         item_y = hand_y + self.item_offsets[hand_label][1] \
-                        + item.item_behaviour.grab_offset[1]
+                        + item.item_behaviour.grab_offset[self.owner.position.direction][1]
         if self.owner.position.direction == 'l':
             item_x -= item.widget.width
         item.position.move(item_x, item_y)
@@ -777,28 +1225,21 @@ class HandInterfaceComponent(Component):
                                   entity.widget.size,
                                   (self.owner.position.x,
                                    self.owner.position.y + self.owner.widget.height - 5),
-                                  (self.owner.widget.width, 5)):
+                                  (self.owner.widget.width, 5)) and entity.item_behaviour.owning_entity is None:
                 other_item = entity
                 break
-        self.drop(hand)
         if other_item is None:
-            # If there is no item, drop whatever there was and reactivate fist
-            if hand == 'right':
-                self.right_item = f'fist_{self.owner.id}_right'
-                self.dispatcher.add_event(BearEvent('brut_pick_up',
-                                                    (self.owner.id,
-                                                     'right',
-                                                     self.right_item)))
-            else:
-                self.left_item = f'fist_{self.owner.id}_right'
-                self.dispatcher.add_event(BearEvent('brut_pick_up',
-                                                    (self.owner.id,
-                                                     'left',
-                                                     self.left_item)))
+            # If there is no item, drop whatever there was right under player's
+            # feet and reactivate fist
+            self.drop(hand, shift=False, restore_fist=True)
         else:
-            # Pick up that item
+            # if there is another item, current one is thrown slightly to the
+            # side, and a new one is picked up
+            self.drop(hand, restore_fist=False)
             other_item.item_behaviour.owning_entity = self.owner
             other_item.hiding.hide()
+            self.dispatcher.add_event(BearEvent('play_sound',
+                                                'item_grab'))
             if hand == 'right':
                 self.right_item = other_item.id
             elif hand == 'left':
@@ -808,7 +1249,7 @@ class HandInterfaceComponent(Component):
                                                  hand,
                                                  other_item.id)))
 
-    def drop(self, hand='right'):
+    def drop(self, hand='right', shift=True, restore_fist=False):
         """
         Drop whatever is in the corresponding hand.
 
@@ -816,26 +1257,54 @@ class HandInterfaceComponent(Component):
         ID, so creating a "Perverted sword of four-handed fisting" or something
         is likely to cause all sorts of problems both to the engine and players'
         sanity), does nothing.
+
+        :param hand: str. Either 'right' or 'left'
+
+        :param shift: bool. If True, the item is randomly offset by several chars.
+        If False, it is dropped right under the player. Defaults to True.
+
+        :param restore_fist: bool. If True, item is set to
+        'fist_{owner_id}_{left|right}' and brut_pick_up is emitted. If False,
+        nothing is done about replacing a removing item, and calling code is
+        expected to fix it
         """
         item_id = hand == 'right' and self.right_item or self.left_item
         if 'fist' not in item_id:
             item = EntityTracker().entities[item_id]
             item.item_behaviour.owning_entity = None
             item.hiding.show()
-            item.position.move(self.owner.position.x + randint(-3, 3),
-                               self.owner.position.y + self.owner.widget.height
-                               - item.widget.height + randint(-3, 3))
+            pos = [self.owner.position.x,
+                   self.owner.position.y + self.owner.widget.height - item.widget.height]
+            if shift:
+                pos[0] += randint(-3, 3)
+                pos[1] += randint(-3, 3)
+            item.position.move(*pos)
             item.widget.z_level = item.position.y + item.widget.height
             item.hiding.unhide()
+            self.dispatcher.add_event(BearEvent('play_sound', 'item_drop'))
+            if restore_fist:
+                # Install fist
+                if hand == 'right':
+                    self.right_item = f'fist_{self.owner.id}_right'
+                    self.dispatcher.add_event(BearEvent('brut_pick_up',
+                                                        (self.owner.id,
+                                                         'right',
+                                                         self.right_item)))
+                else:
+                    self.left_item = f'fist_{self.owner.id}_left'
+                    self.dispatcher.add_event(BearEvent('brut_pick_up',
+                                                        (self.owner.id,
+                                                         'left',
+                                                         self.left_item)))
 
     def on_event(self, event):
         if event.event_type == 'ecs_destroy':
             if event.event_value == self.right_item:
-                self.left_item = f'fist_{self.owner.id}_right'
+                self.right_item = f'fist_{self.owner.id}_right'
                 self.dispatcher.add_event(BearEvent('brut_pick_up',
                                                     (self.owner.id,
                                                      'right',
-                                                     self.left_item)))
+                                                     self.right_item)))
             elif event.event_value == self.left_item:
                 self.left_item = f'fist_{self.owner.id}_left'
                 self.dispatcher.add_event(BearEvent('brut_pick_up',
@@ -869,28 +1338,47 @@ class ItemBehaviourComponent(Component):
     """
 
     def __init__(self, *args, owning_entity=None,
-                 single_use = False,
-                 grab_offset = (0, 0),
-                 item_name = 'PLACEHOLDER',
-                 item_description = 'Someone failed to write\nan item description',
-                 use_sound = None,
-                 use_delay = 0.1,
+                 single_use=False,
+                 max_ammo=None,
+                 grab_offset={'r': (0, 0),
+                              'l': (0, 0)},
+                 item_name='PLACEHOLDER',
+                 item_description='Someone failed to write\nan item description',
+                 use_sound=None,
+                 use_delay=0.1,
                  **kwargs):
         super().__init__(*args, name='item_behaviour', **kwargs)
         self.single_use = single_use
+        self.max_ammo = max_ammo
+        self._ammo = None
+        self.ammo = max_ammo
         self.use_sound = use_sound
         self.is_destroying = False
         self.grab_offset = grab_offset
         self.item_name = item_name
         self.use_delay = use_delay
         d = item_description.split('\n')
-        if len(d) > 5 or any(len(x)>28 for x in d):
+        if len(d) > 5 or any(len(x) > 28 for x in d):
             raise ValueError(f'Item description for {item_name} too long. Should be <=5 lines, <=28 chars each')
         self.item_description = item_description
         self._owning_entity = None
         self._future_owner = None
         self.owning_entity = owning_entity
         self.dispatcher.register_listener(self, ('brut_use_item', 'tick'))
+
+    @property
+    def ammo(self):
+        return self._ammo
+
+    @ammo.setter
+    def ammo(self, value):
+        self._ammo = value
+        if value is not None:
+            if value > self.max_ammo:
+                raise ValueError('Setting ammo for more than maximum')
+            if self.owner:
+                self.dispatcher.add_event(BearEvent('brut_change_ammo',
+                                                (self.owner.id, self._ammo)))
 
     @property
     def owning_entity(self):
@@ -916,7 +1404,10 @@ class ItemBehaviourComponent(Component):
             # probably related to the exact order in which entities are
             # deserialized
             self._future_owner = value
-        elif value is not None:
+        elif value is None:
+            self._owning_entity = None
+            self._future_owner = None
+        else:
             # owning_entity can be empty, but not some incorrect type
             raise BearECSException(f'A {type(value)} used as an owning_entity for item')
 
@@ -974,11 +1465,20 @@ class SpawningItemBehaviourComponent(ItemBehaviourComponent):
     """
     def __init__(self, *args, spawned_items={'bullet': {'r': (0, 0),
                                                         'l': (0, 0)}},
+                 damage=3,
                  **kwargs):
         super().__init__(*args, **kwargs)
         self.spawned_items = spawned_items
+        self.damage=damage
 
     def use_item(self):
+        if self.max_ammo:
+            if self.ammo == 0:
+                self.dispatcher.add_event(BearEvent('play_sound',
+                                                    'pistol_empty'))
+                return
+            else:
+                self.ammo -= 1
         super().use_item()
         direction = self.owning_entity.position.direction
         # This component just passes the direction and Z, and expects projectile
@@ -987,9 +1487,13 @@ class SpawningItemBehaviourComponent(ItemBehaviourComponent):
             self.owner.spawner.spawn(item,
                                      self.spawned_items[item][direction],
                                      direction=direction,
-                                     z_level=self.owning_entity.widget.z_level)
+                                     z_level=self.owning_entity.widget.z_level,
+                                     damage=self.damage)
+
 
     def __repr__(self):
         d = loads(super().__repr__())
         d['spawned_items'] = self.spawned_items
         return dumps(d)
+
+# TODO: SpeechComponent
